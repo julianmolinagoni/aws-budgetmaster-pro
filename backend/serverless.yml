@@ -1,0 +1,337 @@
+service: aws-budgetmaster-pro
+
+frameworkVersion: '3'
+
+provider:
+  name: aws
+  runtime: nodejs18.x
+  region: us-east-1
+  stage: ${opt:stage, 'dev'}
+  memorySize: 512
+  timeout: 30
+  environment:
+    STAGE: ${self:provider.stage}
+    REGION: ${self:provider.region}
+    USERS_TABLE: ${self:service}-users-${self:provider.stage}
+    ACCOUNTS_TABLE: ${self:service}-accounts-${self:provider.stage}
+    TRANSACTIONS_TABLE: ${self:service}-transactions-${self:provider.stage}
+    BUDGETS_TABLE: ${self:service}-budgets-${self:provider.stage}
+    RECEIPTS_TABLE: ${self:service}-receipts-${self:provider.stage}
+    RECEIPTS_BUCKET: ${self:service}-receipts-${self:provider.stage}
+  iam:
+    role:
+      statements:
+        - Effect: Allow
+          Action:
+            - dynamodb:Query
+            - dynamodb:Scan
+            - dynamodb:GetItem
+            - dynamodb:PutItem
+            - dynamodb:UpdateItem
+            - dynamodb:DeleteItem
+          Resource:
+            - "arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.USERS_TABLE}"
+            - "arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.ACCOUNTS_TABLE}"
+            - "arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.TRANSACTIONS_TABLE}"
+            - "arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.BUDGETS_TABLE}"
+            - "arn:aws:dynamodb:${self:provider.region}:*:table/${self:provider.environment.RECEIPTS_TABLE}"
+        - Effect: Allow
+          Action:
+            - s3:GetObject
+            - s3:PutObject
+            - s3:DeleteObject
+          Resource:
+            - "arn:aws:s3:::${self:provider.environment.RECEIPTS_BUCKET}/*"
+        - Effect: Allow
+          Action:
+            - textract:DetectDocumentText
+            - textract:AnalyzeDocument
+          Resource: "*"
+        - Effect: Allow
+          Action:
+            - comprehend:DetectSentiment
+            - comprehend:ClassifyDocument
+          Resource: "*"
+
+functions:
+  # Authentication
+  register:
+    handler: src/functions/auth/register.handler
+    events:
+      - http:
+          path: auth/register
+          method: post
+          cors: true
+
+  login:
+    handler: src/functions/auth/login.handler
+    events:
+      - http:
+          path: auth/login
+          method: post
+          cors: true
+
+  # User Management
+  getProfile:
+    handler: src/functions/users/getProfile.handler
+    events:
+      - http:
+          path: users/profile
+          method: get
+          cors: true
+          authorizer: auth
+
+  # Accounts
+  getAccounts:
+    handler: src/functions/accounts/getAccounts.handler
+    events:
+      - http:
+          path: accounts
+          method: get
+          cors: true
+          authorizer: auth
+
+  createAccount:
+    handler: src/functions/accounts/createAccount.handler
+    events:
+      - http:
+          path: accounts
+          method: post
+          cors: true
+          authorizer: auth
+
+  # Transactions
+  getTransactions:
+    handler: src/functions/transactions/getTransactions.handler
+    events:
+      - http:
+          path: transactions
+          method: get
+          cors: true
+          authorizer: auth
+
+  createTransaction:
+    handler: src/functions/transactions/createTransaction.handler
+    events:
+      - http:
+          path: transactions
+          method: post
+          cors: true
+          authorizer: auth
+
+  # Budgets
+  getBudgets:
+    handler: src/functions/budgets/getBudgets.handler
+    events:
+      - http:
+          path: budgets
+          method: get
+          cors: true
+          authorizer: auth
+
+  createBudget:
+    handler: src/functions/budgets/createBudget.handler
+    events:
+      - http:
+          path: budgets
+          method: post
+          cors: true
+          authorizer: auth
+
+  updateBudget:
+    handler: src/functions/budgets/updateBudget.handler
+    events:
+      - http:
+          path: budgets/{id}
+          method: put
+          cors: true
+          authorizer: auth
+
+  # Receipt Processing
+  uploadReceipt:
+    handler: src/functions/receipts/uploadReceipt.handler
+    events:
+      - http:
+          path: receipts/upload
+          method: post
+          cors: true
+          authorizer: auth
+
+  processReceipt:
+    handler: src/functions/receipts/processReceipt.handler
+    timeout: 60
+    events:
+      - s3:
+          bucket: ${self:provider.environment.RECEIPTS_BUCKET}
+          event: s3:ObjectCreated:*
+
+  getReceipts:
+    handler: src/functions/receipts/getReceipts.handler
+    events:
+      - http:
+          path: receipts
+          method: get
+          cors: true
+          authorizer: auth
+
+  # ML & Analytics
+  categorizeTransaction:
+    handler: src/functions/ml/categorizeTransaction.handler
+    timeout: 30
+
+  generateInsights:
+    handler: src/functions/analytics/generateInsights.handler
+    events:
+      - http:
+          path: analytics/insights
+          method: get
+          cors: true
+          authorizer: auth
+
+  # Authorizer
+  auth:
+    handler: src/functions/auth/authorizer.handler
+
+resources:
+  Resources:
+    # DynamoDB Tables
+    UsersTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.USERS_TABLE}
+        AttributeDefinitions:
+          - AttributeName: userId
+            AttributeType: S
+          - AttributeName: email
+            AttributeType: S
+        KeySchema:
+          - AttributeName: userId
+            KeyType: HASH
+        GlobalSecondaryIndexes:
+          - IndexName: EmailIndex
+            KeySchema:
+              - AttributeName: email
+                KeyType: HASH
+            Projection:
+              ProjectionType: ALL
+            BillingMode: PAY_PER_REQUEST
+        BillingMode: PAY_PER_REQUEST
+
+    AccountsTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.ACCOUNTS_TABLE}
+        AttributeDefinitions:
+          - AttributeName: accountId
+            AttributeType: S
+          - AttributeName: userId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: accountId
+            KeyType: HASH
+        GlobalSecondaryIndexes:
+          - IndexName: UserIndex
+            KeySchema:
+              - AttributeName: userId
+                KeyType: HASH
+            Projection:
+              ProjectionType: ALL
+            BillingMode: PAY_PER_REQUEST
+        BillingMode: PAY_PER_REQUEST
+
+    TransactionsTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.TRANSACTIONS_TABLE}
+        AttributeDefinitions:
+          - AttributeName: transactionId
+            AttributeType: S
+          - AttributeName: userId
+            AttributeType: S
+          - AttributeName: date
+            AttributeType: S
+        KeySchema:
+          - AttributeName: transactionId
+            KeyType: HASH
+        GlobalSecondaryIndexes:
+          - IndexName: UserDateIndex
+            KeySchema:
+              - AttributeName: userId
+                KeyType: HASH
+              - AttributeName: date
+                KeyType: RANGE
+            Projection:
+              ProjectionType: ALL
+            BillingMode: PAY_PER_REQUEST
+        BillingMode: PAY_PER_REQUEST
+
+    BudgetsTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.BUDGETS_TABLE}
+        AttributeDefinitions:
+          - AttributeName: budgetId
+            AttributeType: S
+          - AttributeName: userId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: budgetId
+            KeyType: HASH
+        GlobalSecondaryIndexes:
+          - IndexName: UserIndex
+            KeySchema:
+              - AttributeName: userId
+                KeyType: HASH
+            Projection:
+              ProjectionType: ALL
+            BillingMode: PAY_PER_REQUEST
+        BillingMode: PAY_PER_REQUEST
+
+    ReceiptsTable:
+      Type: AWS::DynamoDB::Table
+      Properties:
+        TableName: ${self:provider.environment.RECEIPTS_TABLE}
+        AttributeDefinitions:
+          - AttributeName: receiptId
+            AttributeType: S
+          - AttributeName: userId
+            AttributeType: S
+        KeySchema:
+          - AttributeName: receiptId
+            KeyType: HASH
+        GlobalSecondaryIndexes:
+          - IndexName: UserIndex
+            KeySchema:
+              - AttributeName: userId
+                KeyType: HASH
+            Projection:
+              ProjectionType: ALL
+            BillingMode: PAY_PER_REQUEST
+        BillingMode: PAY_PER_REQUEST
+
+    # S3 Bucket for Receipts
+    ReceiptsBucket:
+      Type: AWS::S3::Bucket
+      Properties:
+        BucketName: ${self:provider.environment.RECEIPTS_BUCKET}
+        CorsConfiguration:
+          CorsRules:
+            - AllowedHeaders:
+                - "*"
+              AllowedMethods:
+                - GET
+                - PUT
+                - POST
+                - DELETE
+              AllowedOrigins:
+                - "*"
+              MaxAge: 3000
+
+plugins:
+  - serverless-offline
+  - serverless-webpack
+
+custom:
+  webpack:
+    webpackConfig: ./webpack.config.js
+    includeModules: true
